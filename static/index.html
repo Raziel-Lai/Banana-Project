@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banana Sweetness Check</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fffbea; color: #1f2937; }
+  main { max-width: 480px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 22px; margin: 8px 0 4px; }
+  .sub { margin: 0 0 16px; color: #6b7280; font-size: 16px; }
+  .btn { display: block; width: 100%; padding: 16px; font-size: 18px; font-weight: 600;
+         border-radius: 12px; margin-bottom: 10px; text-align: center; cursor: pointer; }
+  .primary { background: #f5c518; color: #000; }
+  .secondary { background: #fff; border: 2px solid #e5e7eb; }
+  input[type=file] { display: none; }
+  #preview { width: 100%; border-radius: 12px; margin: 8px 0; display: none; }
+  #status { font-size: 16px; color: #6b7280; min-height: 24px; }
+  #result { display: none; background: #fff; border-radius: 12px; padding: 16px; margin-top: 8px; }
+  #score { font-size: 56px; font-weight: 700; line-height: 1; }
+  #label { font-size: 22px; font-weight: 600; margin: 4px 0 12px; }
+  #bar { display: flex; gap: 6px; margin-bottom: 12px; }
+  #bar div { flex: 1; height: 12px; border-radius: 6px; background: #e5e7eb; }
+  #bar div.on { background: #f5c518; }
+  #alt { font-size: 16px; color: #6b7280; margin-bottom: 8px; }
+  #warnings { margin: 0 0 12px; padding-left: 20px; color: #b45309; font-size: 16px; }
+
+  .advice {
+    background: #fef9e7;
+    border: 1px solid #fde68a;
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-top: 12px;
+  }
+  .advice h3 { margin: 0 0 8px; font-size: 16px; color: #92400e; }
+  .advice-row { margin-bottom: 8px; font-size: 15px; }
+  .advice-row strong { display: block; font-size: 13px; color: #78350f; margin-bottom: 2px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .chip {
+    background: #fff;
+    border: 1px solid #fcd34d;
+    color: #92400e;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 13px;
+  }
+  .tip { font-size: 14px; color: #78350f; background: #fffbeb; padding: 8px 10px; border-radius: 8px; margin-top: 6px; }
+
+  .note { font-size: 14px; color: #6b7280; margin-top: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Banana Sweetness Check</h1>
+  <p class="sub">Take a photo of your banana and we will estimate how sweet it is.</p>
+
+  <label class="btn primary" for="camera">📷 Take a photo</label>
+  <input type="file" id="camera" accept="image/*" capture="environment">
+
+  <label class="btn secondary" for="gallery">🖼️ Choose from gallery</label>
+  <input type="file" id="gallery" accept="image/*">
+
+  <img id="preview" alt="Banana photo">
+  <div id="status"></div>
+
+  <div id="result">
+    <div id="score"></div>
+    <div id="label"></div>
+    <div id="bar"></div>
+    <div id="alt"></div>
+    <ul id="warnings"></ul>
+
+    <div class="advice" id="advice">
+      <h3>What to do with this banana</h3>
+      <div class="advice-row">
+        <strong>Status</strong>
+        <span id="adv-status"></span>
+      </div>
+      <div class="advice-row">
+        <strong>Best eaten within</strong>
+        <span id="adv-eat"></span>
+      </div>
+      <div class="advice-row">
+        <strong>Best for</strong>
+        <div class="chips" id="adv-best"></div>
+      </div>
+      <div class="tip" id="adv-tip"></div>
+    </div>
+  </div>
+
+  <p class="note">This is an estimate based on peel color and may shift with lighting.
+  For best results, use a plain background and bright, even light.</p>
+</main>
+
+<script>
+const preview = document.getElementById("preview");
+const statusEl = document.getElementById("status");
+const result = document.getElementById("result");
+
+async function shrink(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, "image/jpeg", 0.85));
+}
+
+function show(d) {
+  if (d.error) { statusEl.textContent = d.error; return; }
+  statusEl.textContent = "";
+  document.getElementById("score").textContent = d.level + " / " + d.max;
+  document.getElementById("label").textContent = d.label;
+
+  const bar = document.getElementById("bar");
+  bar.innerHTML = "";
+  for (let i = 1; i <= d.max; i++) {
+    const s = document.createElement("div");
+    if (i <= d.level) s.className = "on";
+    bar.appendChild(s);
+  }
+
+  document.getElementById("alt").textContent = d.alternative
+    ? "It could also be: " + d.alternative_label + " (" + d.alternative + "/" + d.max + ")" : "";
+
+  const ul = document.getElementById("warnings");
+  ul.innerHTML = "";
+  d.warnings.forEach(t => {
+    const li = document.createElement("li");
+    li.textContent = t;
+    ul.appendChild(li);
+  });
+
+  // Advice (Fitur 2)
+  if (d.advice) {
+    document.getElementById("advice").style.display = "block";
+    document.getElementById("adv-status").textContent = d.advice.status;
+    document.getElementById("adv-eat").textContent = d.advice.eat_within;
+    document.getElementById("adv-tip").textContent = "Tip: " + d.advice.tip;
+
+    const best = document.getElementById("adv-best");
+    best.innerHTML = "";
+    d.advice.best_for.forEach(item => {
+      const span = document.createElement("span");
+      span.className = "chip";
+      span.textContent = item;
+      best.appendChild(span);
+    });
+  } else {
+    document.getElementById("advice").style.display = "none";
+  }
+
+  result.style.display = "block";
+}
+
+async function run(file) {
+  if (!file) return;
+  preview.src = URL.createObjectURL(file);
+  preview.style.display = "block";
+  result.style.display = "none";
+  statusEl.textContent = "Analyzing... (the first request may take a while)";
+  try {
+    const blob = await shrink(file);
+    const fd = new FormData();
+    fd.append("file", blob, "photo.jpg");
+    const res = await fetch("/predict", { method: "POST", body: fd });
+    if (!res.ok) throw new Error("server " + res.status);
+    show(await res.json());
+  } catch (e) {
+    statusEl.textContent = "Failed: " + e.message;
+  }
+}
+
+["camera", "gallery"].forEach(id => {
+  document.getElementById(id).addEventListener("change", e => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    run(f);
+  });
+});
+</script>
+</body>
+</html>
