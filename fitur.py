@@ -1,44 +1,39 @@
-import cv2
 import numpy as np
+import cv2
+import onnxruntime as ort
 
+# ImageNet normalization constants
+_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+_STD  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
-def buat_mask(img224):
-    """Mask of banana-like pixels: green-yellow-brown hue, enough saturation, not too dark/bright."""
-    hsv = cv2.cvtColor(img224, cv2.COLOR_BGR2HSV)
-    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    return (h >= 8) & (h <= 85) & (s >= 60) & (v >= 50) & (v <= 250)
+_session = None
 
+def _get_session(model_path="mobilenetv3_small.onnx"):
+    """Create and cache the ONNX session."""
+    global _session
+    if _session is None:
+        _session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+    return _session
 
-def fitur_dari_array(img_bgr):
-    img = cv2.resize(img_bgr, (224, 224), interpolation=cv2.INTER_AREA)
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+def _preprocess(img_bgr, size=224):
+    """Resize BGR -> RGB, normalize ImageNet, to NCHW float32."""
+    img = cv2.resize(img_bgr, (size, size), interpolation=cv2.INTER_AREA)
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    img = (img - _MEAN) / _STD
+    return img.transpose(2, 0, 1)[None, ...]
 
-    mask = buat_mask(img)
-    ratio = float(mask.mean())              # how much of the image looks like banana
-    if mask.sum() < 500:                    # fallback if the mask is too small
-        mask = np.ones(mask.shape, dtype=bool)
+def embedding_dari_array(img_bgr, model_path="mobilenetv3_small.onnx"):
+    """Return L2-normalized 576-d embedding for a BGR image."""
+    sess = _get_session(model_path)
+    x = _preprocess(img_bgr)
+    out = sess.run(["embedding"], {"input": x})[0]
+    v = out.reshape(-1).astype(np.float32)
+    n = np.linalg.norm(v)
+    return v / n if n > 0 else v
 
-    f = []
-    for channel in (hsv[..., 0], hsv[..., 1], hsv[..., 2],
-                    lab[..., 0], lab[..., 1], lab[..., 2]):
-        px = channel[mask].astype(np.float32)
-        f += [px.mean(), px.std()]
-
-    hm = hsv[..., 0][mask].astype(np.float32)
-    vm = hsv[..., 2][mask]
-    f += [
-        (hm >= 36).mean(),                  # share of green pixels
-        ((hm >= 21) & (hm <= 35)).mean(),   # share of yellow pixels
-        (hm < 21).mean(),                   # share of brown/orange pixels
-        (vm < 100).mean(),                  # share of dark pixels (spots)
-    ]
-    f.append(ratio)                         # LAST feature, used by the server to check for a banana
-    return np.array(f, dtype=np.float32)
-
-
-def fitur_dari_path(path):
+def embedding_dari_path(path, model_path="mobilenetv3_small.onnx"):
+    """Return embedding from an image path, or None if unreadable."""
     img = cv2.imread(path)
     if img is None:
         return None
-    return fitur_dari_array(img)
+    return embedding_dari_array(img, model_path=model_path)
